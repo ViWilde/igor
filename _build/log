@@ -1,0 +1,22 @@
+# dune build
+# OCAMLPARAM: unset
+# Shared cache: enabled-except-user-rules
+# Shared cache location: /home/vivien/.cache/dune/db
+# Workspace root: /home/vivien/work/princeton/510/project/macros
+# Auto-detected concurrency: 8
+# Dune context:
+#  { name = "default"
+#  ; kind = "default"
+#  ; profile = Dev
+#  ; merlin = true
+#  ; fdo_target_exe = None
+#  ; build_dir = In_build_dir "default"
+#  ; instrument_with = []
+#  }
+$ /home/vivien/.opam/default/bin/ocamlc.opt -config > /tmp/dune_42abaf_output
+$ (cd _build/default && /home/vivien/.opam/default/bin/ocamldep.opt -modules -impl lib/igor.ml) > _build/default/lib/.macros.objs/macros__Igor.impl.d
+> File "lib/igor.ml", line 273, characters 0-3:
+> 273 | let expand (ph : phase) ((stex, ctx) : iStex) (xi : macroEnv) (sigma : env) :
+>       ^^^
+> Error: Syntax error
+[2]

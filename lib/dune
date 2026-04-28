@@ -1,0 +1,9 @@
+(library
+ (name macros)
+(libraries core))
+(env
+ (dev
+  (flags (:standard -w -8 -w -27))
+
+  )
+ )
