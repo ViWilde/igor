@@ -3,6 +3,8 @@
 module S = Core.Sexp
 open List
 
+type name = string
+
 type pForm =
   | PLambda
   | PLetStex
@@ -25,7 +27,8 @@ type pFn =
   | PDiv
   | PDisplay (* Responsibility of delta *)
 
-type uniq = Uniq of string * int | PForm of pForm
+(* type uniq = Uniq of name * int | PForm of pForm *)
+type uniq = Uniq of name | PForm of pForm
 
 type iVar = Var of uniq
 
@@ -55,13 +58,14 @@ and scopes = scope list
 
 and context = (phase * scopes) list
 
-type name = string
-
 type env = (name * (scopes * uniq)) list
 
-type transform = TVal of iVal | TVar of iVar | TPrim of pForm
+(* A transform.   *)
+type trans = TVal of iVal | TVar of name * context | TPrim of pForm
+(* NOTE: We can delete the last case. We only use it if resolve already gives us a PForm *)
 
-type macroEnv = (uniq * transform) list
+type macroEnv =
+  (uniq * trans) list (* Also an accurate description of my friend group. *)
 
 (* DONE: We might need a way to distinguish the string "lambda" from the magical abstract lambda, so that redefining lambda/etc doesn't fail *)
 
@@ -78,7 +82,7 @@ let next counter =
 
 let allocName var =
   let i = next nameCounter in
-  Uniq (var, i)
+  Uniq (var ^ "/" ^ string_of_int i)
 
 let allocScope prefix =
   let i = next scopeCounter in
@@ -267,51 +271,99 @@ let rec parse (ph : phase) ((stex, ctx) : iStex) (sigma : env) : iAst =
   | StexInt i ->
       AstVal (IInt i)
 
-let rec prune (ph : phase) ((stex, ctx) : iStex) (scps : scopes) : iStex =
-  let p s = prune ph s scps in
-  let newScps = filter (fun scp -> not (mem scp scps)) (assoc ph ctx) in
-  let newCtx = (ph, newScps) :: ctx in
+let rec update (f : context -> context) ((stex, ctx) : iStex) =
   match stex with
   | StexList stexs ->
-      (StexList (map p stexs), newCtx)
+      (StexList (map (update f) stexs), f ctx)
   | _ ->
-      (stex, newCtx)
+      (stex, f ctx)
 
-let expand (ph : phase) ((stex, ctx) : iStex) (xi : macroEnv) (sigma : env) :
-    iStex * env =
+let prune (ph : phase) (stex : iStex) (scps : scopes) : iStex =
+  let newScps inScp = filter (fun scp -> not (mem scp scps)) inScp in
+  let newCtx inCtx = (ph, newScps (assoc ph inCtx)) :: inCtx in
+  update newCtx stex
+
+let add (ph : phase) (stex : iStex) (scp : scope) : iStex =
+  let newScps inScps = scp :: inScps in
+  let newCtx inCtx = (ph, newScps (assoc ph inCtx)) :: inCtx in
+  update newCtx stex
+
+let rec flip (ph : phase) (stex : iStex) (scp : scope) : iStex =
+  let newScps inScps =
+    if mem scp inScps then filter (fun s -> s = scp) inScps else scp :: inScps
+  in
+  let newCtx inCtx = (ph, newScps (assoc ph inCtx)) :: inCtx in
+  update newCtx stex
+
+let rec expand (ph : phase) ((stex, ctx) : iStex) (xi : macroEnv)
+    (prunes : scopes) (sigma : env) : iStex * env =
+  let lookup v ctx = resolve ph v ctx sigma in
   match stex with
+  | StexList ((hd, hdctx) :: tl as stexs) -> begin
+    match hd with
+    | StexAtom s -> begin
+      match lookup s hdctx with
+      | PForm PQuote ->
+          ((stex, ctx), sigma)
+      | PForm PStex ->
+          (prune ph (stex, ctx) prunes, sigma)
+      | PForm PLambda ->
+          expandLambda (stex, ctx)
+      | PForm PLetStex ->
+          expandLetStex (stex, ctx)
+      | Uniq id as invocation -> (
+        match assoc_opt invocation xi with
+        | Some trans ->
+            expandInvocation (stex, ctx)
+        | None ->
+            let expanded, newEnv = expandAll ph [] stexs xi prunes sigma in
+            ((StexList expanded, ctx), newEnv) )
+      end
+    | StexList hdstexs ->
+        (* Head is a nested list *)
+        let expanded, newEnv = expandAll ph [] stexs xi prunes sigma in
+        ((StexList expanded, ctx), newEnv)
+    | StexInt i ->
+        failwith "Int at head position"
+    end
   | StexList [] ->
       failwith "Empty List"
-  | StexList ((hd, hdctx) :: tl) as stexs -> begin
-    match hd with
-    | StexAtom "lambda" ->
-        let [(StexAtom arg, argctx); body] = tl in
-        ()
-    | StexAtom "let-syntax" ->
-        let [(StexAtom id, idctx); rhs; body] = tl in
-        ()
-    | StexAtom s ->
-        let operator = resolve s hdctx sigma in
-        begin match assoc_opt operator xi with
-        | Some trans ->
-            ()
-        | None ->
-            () (*function case*)
-        end
-    end
-  | StexAtom a ->
-      ( (stex, ctx)
-      , sigma
-        (* Considered to be self-evaluating. Resolving happens during the parse phase*)
-      )
-  | StexInt i ->
+  | StexInt _ ->
       ((stex, ctx), sigma)
+  | StexAtom s -> (
+    match assoc (lookup s ctx) xi with
+    | TVar (name, ctx) ->
+        ((StexAtom name, ctx), sigma)
+    | _ ->
+        failwith "huh" )
 
+and expandAll (ph : phase) (acc : iStex list) (todo : iStex list)
+    (xi : macroEnv) (prunes : scopes) (sigma : env) : iStex list * env =
+  match todo with
+  | [] ->
+      (rev acc, sigma)
+  | hd :: tl ->
+      let expanded, newEnv = expand ph hd xi prunes sigma in
+      expandAll ph (expanded :: acc) tl xi prunes newEnv
+
+(* | StexAtom "lambda" -> *)
+(*     let [(StexAtom arg, argctx); body] = tl in *)
+(*     () *)
+(* | StexAtom "let-syntax" -> *)
+(*     let [(StexAtom id, idctx); rhs; body] = tl in *)
+(*     () *)
+(* | StexAtom s -> *)
+(*     let operator = resolve s hdctx sigma in *)
+(*     begin match assoc_opt operator xi with *)
+(*     | Some trans -> *)
+(*         () *)
+(*     | None -> *)
+(*         () (\*function case*\) *)
 (* This is a sufficient signature to handle multi-phase expansion, but not defn contexts or local expansion. Defn contexts are annoying and this language doesn't support them. Local expansion would be a good stretch goal*)
 
 let pipeline (s : string) =
   let stex = s |> S.of_string |> ofSexp in
-  let expanded, sigma = expand 0 stex [] [] in
+  let expanded, sigma = expand 0 stex [] [] [] in
   let parsed = parse 0 expanded sigma in
   let evalled = eval parsed [] in
   evalled
