@@ -1,8 +1,0 @@
-lib: [
-  "_build/install/default/lib/macros/META"
-  "_build/install/default/lib/macros/dune-package"
-  "_build/install/default/lib/macros/opam"
-]
-bin: [
-  "_build/install/default/bin/macros"
-]
