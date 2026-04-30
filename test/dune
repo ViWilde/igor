@@ -1,2 +1,8 @@
 (test
- (name test_macros))
+ (name test_macros)
+ (libraries macros))
+
+(env
+ (dev
+  (flags
+   (:standard -w -8 -w -27 -w -26 -w -32))))

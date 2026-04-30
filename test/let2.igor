@@ -1,0 +1,11 @@
+(let-stex let (lambda stx
+                (mk-stex (list (list (stex lambda) (nth 1 (stex-e stx)) (nth 3 (stex-e stx)) ) (nth 2 (stex-e stx)) ) stx)
+                )
+          (let x 12
+
+               (let-stex m (lambda stx (mk-stex (list (stex let) (stex x) (stex 10) (nth 1 (stex-e stx)) ) stx) )
+                         (m x)
+                         )
+               )
+          )
+

@@ -1,9 +1,11 @@
 (library
  (name macros)
-(libraries core))
+ (libraries core ppx_deriving)
+ (preprocess (pps ppx_deriving.show))
+ )
 (env
  (dev
-  (flags (:standard -w -8 -w -27))
+  (flags (:standard -w -8 -w -27 -w -26))
 
   )
  )

@@ -1,15 +1,7 @@
-[@@@ocaml.warnings "-8"]
-
 module S = Core.Sexp
 open List
 
-type name = string
-
-type pForm =
-  | PLambda
-  | PLetStex
-  | PQuote
-  | PStex (* Desugared by expand+parse *)
+type name = string [@@deriving show]
 
 type pFn =
   | PStexE
@@ -26,11 +18,12 @@ type pFn =
   | PSub
   | PDiv
   | PDisplay (* Responsibility of delta *)
+[@@deriving show]
 
 (* type uniq = Uniq of name * int | PForm of pForm *)
-type uniq = Uniq of name | PForm of pForm
+type uniq = Uniq of name [@@deriving show]
 
-type iVar = Var of uniq
+type iVar = Var of uniq [@@deriving show]
 
 (* Plan - primitive forms, and primitive funcs. Primitive forms are handled by expand+parse, and primitive funcs are handled by delta *)
 type iVal =
@@ -41,24 +34,27 @@ type iVal =
   | IInt of int
   | IUnit
   | IPrim of pFn
+[@@deriving show]
 
 (* Stx is the 'canonical' abbreviation of 'syntax'. But consider. Gay Train Musical *)
 and s = StexList of iStex list | StexAtom of string | StexInt of int
 (* | StexPrim of pForm *)
+[@@deriving show]
 
-and iStex = s * context
+and iStex = s * context [@@deriving show]
 
 and iAst = AstVar of iVar | AstApp of iAst * iAst list | AstVal of iVal
+[@@deriving show]
 
-and scope = Scope of string * int
+and scope = Scope of string * int [@@deriving show]
 
 and phase = int
 
-and scopes = scope list
+and scopes = scope list [@@deriving show]
 
-and context = (phase * scopes) list
+and context = (phase * scopes) list [@@deriving show]
 
-type env = (name * (scopes * uniq) list) list
+type env = (name * (scopes * uniq) list) list [@@deriving show]
 
 (* A transform.   *)
 type trans = TVal of iVal | TVar of name * context
@@ -70,7 +66,7 @@ type macroEnv =
 
 (* DONE: We might need a way to distinguish the string "lambda" from the magical abstract lambda, so that redefining lambda/etc doesn't fail *)
 
-type bindingTable = (uniq * iVal) list
+type bindingTable = (uniq * iVal) list [@@deriving show]
 (* How to do bindings: A uniq is just a string. We initialise the bindings table with builtins, of the form "lambda"-> AbstractLambda. When we do a function application, we extend the binding table, and evaluate in that scope   *)
 
 let nameCounter = ref 0
@@ -109,17 +105,6 @@ let rec ofSexp (sexp : S.t) : iStex =
   | S.List exprs ->
       (StexList (map ofSexp exprs), empty)
 
-let string_of_prim p =
-  match p with
-  | PLambda ->
-      "lambda"
-  | PLetStex ->
-      "let-stex"
-  | PQuote ->
-      "quote"
-  | PStex ->
-      "stex"
-
 let string_of_pFn p =
   match p with
   | PStexE ->
@@ -131,7 +116,7 @@ let string_of_pFn p =
   | PIf ->
       "if"
   | PMkStex ->
-      "mkstex"
+      "mk-stex"
   | PCar ->
       "car"
   | PCdr ->
@@ -161,7 +146,7 @@ let pFn_of_string s =
       PCons
   | "if" ->
       PIf
-  | "mkstex" ->
+  | "mk-stex" ->
       PMkStex
   | "car" ->
       PCar
@@ -209,12 +194,12 @@ let rec toSexp ((stex, _) : iStex) : S.t =
   | StexList stexs ->
       S.List (map toSexp stexs)
 
-let rec toVal ((stex, _) : iStex) =
+let toVal ((stex, _) : iStex) =
   match stex with
   | StexAtom a ->
       IAtom a
   | StexList stexs ->
-      IList (map toVal stexs)
+      IList (map (fun x -> IStex x) stexs)
   | StexInt i ->
       IInt i
 
@@ -230,6 +215,19 @@ let rec iEq (a : iVal) (b : iVal) : bool =
       true
   | _ ->
       false (* TODO do we need a case for syntax *)
+
+let rec mkStex (ctx : context) (v : iVal) : iStex =
+  match v with
+  | IList s ->
+      (StexList (map (mkStex ctx) s), ctx)
+  | IAtom s ->
+      (StexAtom s, ctx)
+  | IInt i ->
+      (StexInt i, ctx)
+  | IStex s ->
+      s
+  | _ ->
+      failwith "Cannot be made into stex"
 
 let delta (prim : pFn) (args : iVal list) : iVal =
   match prim with
@@ -253,7 +251,7 @@ let delta (prim : pFn) (args : iVal list) : iVal =
       let [a; IList b] = args in
       IList (a :: b)
   | PNth ->
-      let [IList s; IInt n] = args in
+      let [IInt n; IList s] = args in
       nth s n
   (* Math *)
   | PAdd ->
@@ -270,73 +268,67 @@ let delta (prim : pFn) (args : iVal list) : iVal =
       IInt (a / b)
   (* Syntax *)
   | PStexE ->
+      (* print_endline (show_iVal (hd args)) ; *)
       let [IStex stex] = args in
       toVal stex
   | PMkStex ->
-      let [IStex s; IStex (_, ctx)] = args in
-      IStex (update (fun _ -> ctx) s)
+      let [v; IStex (_, ctx)] = args in
+      IStex (mkStex ctx v)
   | PDisplay ->
-      let [IStex stex] = args in
-      print_string (S.to_string (toSexp stex)) ;
+      let [v] = args in
+      print_endline (show_iVal v) ;
       IUnit
 
 let rec substitute (var : iVar) (value : iVal) (body : iAst) : iAst =
   match body with
   | AstVar v ->
       if var = v then AstVal value else body
-  | AstVal _ ->
-      body
+  | AstVal v ->
+      AstVal (substInVal var value v)
   | AstApp (fn, args) ->
       AstApp
         (substitute var value fn, map (fun e -> substitute var value e) args)
+
 (* NOTE: There might be a problem here, since nested functions count as AstVals. Think about this. The semantics implies it's fine *)
-
-let rec string_of_val (v : iVal) =
-  match v with
+and substInVal (var : iVar) (value : iVal) (body : iVal) : iVal =
+  match body with
+  | IFun (v, ast) ->
+      IFun (v, substitute var value ast)
   | IList s ->
-      "( "
-      ^ fold_left (fun acc x -> acc ^ " " ^ x) "" (map string_of_val s)
-      ^ " )"
-  | IStex s ->
-      "#'" ^ S.to_string (toSexp s)
-  | IAtom a ->
-      "'" ^ a
-  | IInt i ->
-      string_of_int i
-  | IUnit ->
-      "()"
-  | IPrim p ->
-      string_of_pFn p
-  | IFun (Var u, ast) ->
-      let x = match u with Uniq v -> v | PForm p -> string_of_prim p in
-      "[fun (" ^ x ^ ") -> ..."
+      IList (map (substInVal var value) s)
+  | basic ->
+      basic
 
-let rec eval (ast : iAst) (bindings : bindingTable) : iVal =
-  let e = fun b -> eval b bindings in
+and eval (ast : iAst) : iVal =
   match ast with
   | AstVal v ->
       v
   | AstApp (fn, args) ->
       (* NOTE: Currently only supports single-arg functions, not 0-arg or multi-arg.*)
-      let (arg :: rest as argVals) = map e args in
-      begin match e fn with
+      let (arg :: rest as argVals) = map eval args in
+      begin match eval fn with
       | IPrim s ->
           delta s argVals
       (* DONE Should we substitute, or extend the binding table? Which is more natural? *)
-      | IFun (v, body) ->
+      | IFun (Var u, body) ->
           (* eval body ((u, arg) :: bindings) *)
-          substitute v arg body |> e
+          substitute (Var u) arg body |> eval
       | IAtom s ->
           failwith "Applying an atom? Is that allowed?"
       | _ ->
           failwith "inapplicable"
       end
-  | AstVar (Var u) -> (
-    match assoc_opt u bindings with
-    | Some x ->
-        x
-    | None ->
-        failwith "Var not found." )
+  | AstVar (Var (Uniq u)) ->
+      IPrim (pFn_of_string u)
+(* print_endline (show_uniq u) ; *)
+(* failwith "Should've been handled by substitution" *)
+(* match assoc_opt u bindings with *)
+(* | Some x -> *)
+(*     x *)
+(* | None -> *)
+(*     print_endline (show_bindingTable bindings) ; *)
+(*     (\* print_string (show_uniq u) ; *\) *)
+(*     failwith ("Var not found:" ^ show_uniq u) ) *)
 
 let rec toAst ((stex, _) : iStex) : iAst =
   match stex with
@@ -363,6 +355,8 @@ let addToEnv (var : name) (scps : scopes) (uniq : uniq) (sigma : env) =
 let atPhase (ph : phase) (ctx : context) =
   match assoc_opt ph ctx with Some scps -> scps | None -> []
 
+let subset x y = for_all (fun elem -> mem elem y) x
+
 (* TODO *)
 let biggestSubset (scps : scopes) (candidates : scopes list) : scopes option =
   let score (cand : scopes) = length (filter (fun scp -> mem scp scps) cand) in
@@ -373,24 +367,32 @@ let biggestSubset (scps : scopes) (candidates : scopes list) : scopes option =
         if x > bestVal then (elem, x) else (best, bestVal) )
       ([], 0) options
   in
-  let unambiguous guess cands =
-    let subset = fun cand -> for_all (fun scp -> mem scp guess) cand in
-    for_all subset cands
-  in
+  let unambiguous guess cands = for_all (fun cand -> subset cand guess) cands in
   let guess, _ = argmax score candidates in
   if unambiguous guess candidates then Some guess else None
 
 let resolve (ph : phase) (id : name) (ctx : context) (sigma : env) : uniq =
   begin
-    (* print_string id ; *)
     let scps = atPhase ph ctx in
     match assoc_opt id sigma with
     | Some bindings -> (
         let candidates = map (fun (a, b) -> a) bindings in
-        match biggestSubset scps candidates with
-        | Some s ->
-            assoc s bindings
+        let subsets = filter (fun cand -> subset cand scps) candidates in
+        match biggestSubset scps subsets with
+        | Some s -> begin
+          match assoc_opt s bindings with
+          | Some x ->
+              x
+          | None ->
+              print_endline (show_name id) ;
+              print_endline (show_context ctx) ;
+              print_endline (show_env sigma) ;
+              failwith "error"
+          end
         | None ->
+            print_endline (show_name id) ;
+            print_endline (show_context ctx) ;
+            print_endline (show_env sigma) ;
             failwith "Ambiguous reference" )
     | None ->
         Uniq id (* Fallback case - for primitives *)
@@ -398,14 +400,17 @@ let resolve (ph : phase) (id : name) (ctx : context) (sigma : env) : uniq =
 
 let xiPrimitives : macroEnv = []
 
-let sigmaPrimitives : env =
-  [ ("lambda", [([], PForm PLambda)])
-  ; ("let-stex", [([], PForm PLetStex)])
-  ; ("quote", [([], PForm PQuote)])
-  ; ("stex", [([], PForm PStex)]) ]
+let primitives = ["lambda"; "let-stex"; "quote"; "stex"]
+
+let sigmaPrimitives : env = map (fun kw -> (kw, [([], Uniq kw)])) primitives
 
 let initBindings : bindingTable =
-  map (fun p -> (Uniq (string_of_pFn p), IPrim p)) all_pFns
+  append
+    (map (fun p -> (Uniq (string_of_pFn p), IPrim p)) all_pFns)
+    (map
+       (fun kw -> (Uniq kw, IAtom kw))
+       ["lambda"; "let-stex"; "stex"; "quote"] )
+(* Log the primitive keywords/forms as defined, and 'self-evaluating' *)
 
 let rec parse (ph : phase) ((stex, ctx) : iStex) (sigma : env) : iAst =
   let ps stex = parse ph stex sigma
@@ -417,16 +422,16 @@ let rec parse (ph : phase) ((stex, ctx) : iStex) (sigma : env) : iAst =
       match hd with
       | StexAtom s, ctx -> begin
         match lookup s ctx with
-        | PForm PLambda ->
+        | Uniq "lambda" ->
             let [(StexAtom arg, ctx); body] = tl in
             AstVal (IFun (Var (lookup arg ctx), ps body))
-        | PForm PQuote ->
+        | Uniq "quote" ->
             let [quoted] = tl in
             toAst quoted
-        | PForm PStex ->
+        | Uniq "stex" ->
             let [stex] = tl in
             AstVal (IStex stex)
-        | PForm PLetStex ->
+        | Uniq "let-stex" ->
             failwith "Should have been expanded out"
         | _ ->
             AstApp (ps hd, map ps tl)
@@ -462,19 +467,20 @@ let flip (ph : phase) (stex : iStex) (scp : scope) : iStex =
 
 let rec expand (ph : phase) ((stex, ctx) : iStex) (xi : macroEnv)
     (prunes : scopes) (sigma : env) : iStex * env =
+  (* print_endline (show_iAst (toAst (stex,ctx)) ) ; *)
   let lookup v ctx = resolve ph v ctx sigma in
   match stex with
   | StexList ((hd, hdctx) :: tl as stexs) -> begin
     match hd with
     | StexAtom s -> begin
       match lookup s hdctx with
-      | PForm PQuote ->
+      | Uniq "quote" ->
           ((stex, ctx), sigma)
-      | PForm PStex ->
+      | Uniq "stex" ->
           (prune ph (stex, ctx) prunes, sigma)
-      | PForm PLambda ->
+      | Uniq "lambda" ->
           expandLambda ph (stex, ctx) xi prunes sigma
-      | PForm PLetStex ->
+      | Uniq "let-stex" ->
           expandLetStex ph (stex, ctx) xi prunes sigma
       | Uniq _ as invocation -> (
         match assoc_opt invocation xi with
@@ -532,9 +538,10 @@ and expandLetStex (ph : phase) ((stex, ctx) : iStex) (xi : macroEnv)
   let StexAtom _, newCtx = add ph id scp in
   let sigma1 = addToEnv param (assoc ph newCtx) name sigma in
   let macroBody, sigma2 = expand (ph + 1) rhs xiPrimitives [] sigma1 in
-  let trans = eval (parse (ph + 1) macroBody sigma2) initBindings in
+  let trans = eval (parse (ph + 1) macroBody sigma2) in
   let xiNew = (name, TVal trans) :: xi in
   let bodyNew = add ph body scp in
+  (* print_endline (show_iVal trans) ; *)
   expand ph bodyNew xiNew (scp :: prunes) sigma2
 
 and expandInvocation (trans : iVal) (ph : phase) ((stex, ctx) : iStex)
@@ -542,9 +549,7 @@ and expandInvocation (trans : iVal) (ph : phase) ((stex, ctx) : iStex)
   let (StexList (invoc :: args)) = stex in
   let scpU = allocScope "use" and scpI = allocScope "intro" in
   let scoped = flip ph (add ph (stex, ctx) scpU) scpI in
-  let transed =
-    eval (AstApp (AstVal trans, [AstVal (IStex scoped)])) initBindings
-  in
+  let transed = eval (AstApp (AstVal trans, [AstVal (IStex scoped)])) in
   match transed with
   | IStex stex ->
       expand ph (flip ph stex scpI) xi (scpU :: prunes) sigma
@@ -553,9 +558,13 @@ and expandInvocation (trans : iVal) (ph : phase) ((stex, ctx) : iStex)
 
 (* This is a sufficient signature to handle multi-phase expansion, but not defn contexts or local expansion. Defn contexts are annoying and this language doesn't support them. Local expansion would be a good stretch goal*)
 
-let pipeline (s : string) =
+let evalString (s : string) =
   let stex = s |> S.of_string |> ofSexp in
   let expanded, sigma = expand 0 stex xiPrimitives [] sigmaPrimitives in
   let parsed = parse 0 expanded sigma in
-  let evalled = eval parsed [] in
-  string_of_val evalled
+  let evalled = eval parsed in
+  show_iVal evalled
+
+let evalFile (path : string) =
+  let s = In_channel.with_open_bin path In_channel.input_all in
+  evalString s

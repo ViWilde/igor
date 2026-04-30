@@ -1,0 +1,9 @@
+(let-stex let (lambda stx
+                (mk-stex (list (list (stex lambda) (nth 1 (stex-e stx)) (nth 3 (stex-e stx)) ) (nth 2 (stex-e stx)) ) stx)
+                )
+          (let stexnth (lambda i (lambda stx (nth i (stex-e stx))))
+
+
+               )
+          )
+

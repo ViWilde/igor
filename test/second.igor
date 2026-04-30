@@ -1,0 +1,4 @@
+(let-stex second (lambda stx (nth 2 (stex-e stx)))
+          (second (display 1) (display 2))
+          )
+
