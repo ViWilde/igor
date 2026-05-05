@@ -1,4 +1,4 @@
 (executable
  (public_name macros)
- (name main)
+ (name igor)
  (libraries macros))
